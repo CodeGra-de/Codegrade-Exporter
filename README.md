@@ -25,18 +25,47 @@ Or with [pipx](https://pipx.pypa.io):
 pipx install git+https://github.com/Wayrion/Codegrade-Exporter
 ```
 
+If your terminal can't find `codegrade-exporter` afterwards, run `uv tool update-shell` or
+`pipx ensurepath` and open a new terminal.
+
+To update, run `uv tool upgrade codegrade-exporter` or `pipx upgrade codegrade-exporter`. To remove
+it, use `uninstall` instead of `upgrade`.
+
 ## Use
 
 ```sh
 codegrade-exporter
 ```
 
-Pick your university, log in, then choose a course, an assignment and what to export. To export every
-assignment in the course, choose "Whole course" at the top of the assignment list. You can only
-export what your CodeGrade account has access to.
+1. Pick your university and log in.
+2. Pick a course.
+3. Pick an assignment, or "Whole course" at the top of the list to export all of them.
+4. Choose what to export and press Enter.
 
-Every list is searchable. Start typing a name, part of one, or its initials. Accents don't matter
-and small typos are fine. Press Esc to clear the search, and again to go back a step.
+In the first three steps you can search: type a name, part of one, or its initials. Accents don't
+matter and small typos are fine. Tab completes the name. Esc clears the search, and pressing it again
+goes back a step.
+
+### What you can export
+
+| Item | Saved as |
+| --- | --- |
+| Settings | `assignment.json`, with deadlines, limits and other options |
+| Description | `description.md`, `.html` or `.pdf` |
+| Rubric | `rubric.json` |
+| AutoTest | `autotest.json`, with setup scripts, steps and weights |
+| Fixtures | `fixtures/`, the files uploaded to the AutoTest |
+| Template | `template/`, the starter files given to students |
+| My submission | `submissions/`, the files you last handed in |
+| Older attempts | `submissions/`, everything you handed in before that. Off by default |
+
+Space turns an item on or off, and `a` turns all of them on or off. To get only the original
+template, press `a`, move to Template, and press Space.
+
+You can only export what your account has access to. Students often can't see the rubric, AutoTest or
+fixtures. Submissions are always your own or your group's, never those of other students.
+
+### Options
 
 | Option | |
 | --- | --- |
@@ -61,8 +90,9 @@ The browser method needs Chrome, Chromium, Edge, Brave or Vivaldi. It uses a tem
 is deleted afterwards, so your own browser profile is never touched. If you only have Firefox or
 Safari, use a session token. The exporter shows how to copy it.
 
-Your university, username and login method are remembered for next time. Passwords and tokens are
-not.
+Your university, username and login method are remembered for next time, in
+`~/.config/codegrade-exporter` or, on Windows, `%APPDATA%\codegrade-exporter`. Passwords and tokens
+are never saved.
 
 ## Output
 
@@ -81,16 +111,17 @@ codegrade-export-week-1-loops-1234/
 A whole course goes into one folder, `codegrade-export-<course>-<id>/`, with a folder like the one
 above for each assignment.
 
-Your latest submission is included by default. Select "Older attempts" to get the ones before it too.
-Only your own submissions are exported, including those of your group.
+Each submission has its own folder, named after when it was handed in and its id.
 
-Parts an assignment doesn't have are skipped. Exporting again overwrites the files in the
-folder.
+Items an assignment doesn't have are skipped. If one fails to download, the rest are still exported.
+Exporting again overwrites the files in the folder.
 
 Check an export before you share it. Fixtures and `autotest.json` can contain solutions and hidden
 tests.
 
 ## Development
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 git clone https://github.com/Wayrion/Codegrade-Exporter
