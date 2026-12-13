@@ -41,9 +41,10 @@ def safe_filename(name: str) -> str:
     return f"_{name}" if _WINDOWS_RESERVED.fullmatch(name) else name
 
 
-def export_directory(parent: Path, assignment: Any) -> Path:
-    slug = re.sub(r"\W+", "-", assignment.name.lower()).strip("-")[:80]
-    return parent / "-".join(filter(None, ("codegrade-export", slug, str(assignment.id))))
+def folder_name(item: Any) -> str:
+    """Folder for a course or assignment. The id keeps items with the same name apart."""
+    slug = re.sub(r"\W+", "-", item.name.lower()).strip("-")[:80]
+    return f"{slug}-{item.id}" if slug else str(item.id)
 
 
 def _unused_path(path: Path, taken: set[str]) -> Path:
@@ -163,7 +164,14 @@ PARTS = (
 )
 
 
+def _status(exc: Exception) -> int | None:
+    return getattr(getattr(exc, "response", None), "status_code", None)
+
+
 def is_missing(exc: Exception) -> bool:
     """Whether an error means the part does not exist, as opposed to a failed download."""
-    response = getattr(exc, "response", None)
-    return isinstance(exc, NotAvailable) or getattr(response, "status_code", None) == 404
+    return isinstance(exc, NotAvailable) or _status(exc) == 404
+
+
+def is_logged_out(exc: Exception) -> bool:
+    return _status(exc) == 401

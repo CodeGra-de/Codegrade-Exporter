@@ -6,6 +6,7 @@ import argparse
 import getpass
 import re
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,7 +24,8 @@ from codegrade_exporter.exporter import (
     NotAvailable,
     Part,
     describe_error,
-    export_directory,
+    folder_name,
+    is_logged_out,
     is_missing,
 )
 from codegrade_exporter.prompts import Choice, GoBack, confirm, select, select_many
@@ -207,73 +209,140 @@ def choose_course(client: codegrade.AuthenticatedClient) -> Any:
     return select("Course", [Choice(c, c.name, f"{c.created_at:%b %Y}") for c in courses])
 
 
-def choose_assignment(client: codegrade.AuthenticatedClient, course: Any) -> Any:
+def choose_assignments(client: codegrade.AuthenticatedClient, course: Any) -> list[Any]:
+    """Pick one assignment, or all of them."""
     with Spinner("Loading assignments"):
         assignments = list(client.course.get_assignments(course_id=course.id, page_size=50))
     if not assignments:
         warn(f"{course.name} has no assignments.")
         raise GoBack
-    return select("Assignment", [Choice(a, a.name) for a in assignments])
+    choices = [Choice([a], a.name) for a in assignments]
+    if len(assignments) > 1:
+        choices.insert(0, Choice(assignments, "Whole course", f"{len(assignments)} assignments"))
+    return select("Assignment", choices)
 
 
-def choose_export(client: codegrade.AuthenticatedClient) -> tuple[Any, list[Part]]:
+def choose_export(client: codegrade.AuthenticatedClient) -> tuple[Any, list[Any], list[Part]]:
     """Walk through the course, assignment and parts prompts, with Esc going back one step."""
-    course = assignment = None
+    course = assignments = None
     while True:
         if course is None:
             course = choose_course(client)
         try:
-            if assignment is None:
-                assignment = choose_assignment(client, course)
+            if assignments is None:
+                assignments = choose_assignments(client, course)
         except GoBack:
             course = None
             continue
         try:
-            return assignment, select_many("Export", [Choice(p, p.label, p.detail) for p in PARTS])
+            parts = select_many("Export", [Choice(p, p.label, p.detail) for p in PARTS])
+            return course, assignments, parts
         except GoBack:
-            assignment = None
+            assignments = None
 
 
-def run_export(
-    client: codegrade.AuthenticatedClient, assignment: Any, parts: list[Part], output: Path
-) -> bool:
-    """Export the parts one by one. Returns False if any of them failed."""
-    directory = export_directory(output, assignment)
-    exporter = AssignmentExporter(client, assignment.id, directory)
-    count, failed = 0, False
-    print()
+@dataclass
+class Result:
+    """What happened to each part of one assignment."""
+
+    saved: dict[str, list[Path]] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def file_count(self) -> int:
+        return sum(map(len, self.saved.values()))
+
+
+def export_parts(exporter: AssignmentExporter, parts: list[Part], progress: str = "") -> Result:
+    result = Result()
     for part in parts:
         try:
-            with Spinner(part.label):
-                files = part.export(exporter)
+            with Spinner(progress + part.label):
+                result.saved[part.label] = part.export(exporter)
         except Exception as exc:  # One broken part should not stop the others.
+            if is_logged_out(exc):
+                raise
             if is_missing(exc):
                 reason = str(exc) if isinstance(exc, NotAvailable) else "not found"
-                print(style(f"- {part.label}: {reason}", DIM))
+                result.skipped[part.label] = reason
             else:
-                failed = True
-                error(f"{part.label}: {describe_error(exc)}")
-            continue
-        count += len(files)
-        names = files[0].relative_to(directory) if len(files) == 1 else f"{len(files)} files"
-        success(f"{part.label}: {names}")
+                result.failed[part.label] = describe_error(exc)
+    return result
 
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'s' * (number != 1)}"
+
+
+def _print_saved(file_count: int, directory: Path) -> None:
     print()
-    if count:
-        print(f"Saved {count} file{'s' * (count != 1)} to {directory.resolve()}")
+    if file_count:
+        print(f"Saved {_count(file_count, 'file')} to {directory.resolve()}")
     else:
         print("Nothing was saved.")
-    return not failed
+
+
+def export_assignment(
+    client: codegrade.AuthenticatedClient, assignment: Any, parts: list[Part], output: Path
+) -> bool:
+    """Export one assignment. Returns False if any part failed."""
+    directory = output / f"codegrade-export-{folder_name(assignment)}"
+    print()
+    result = export_parts(AssignmentExporter(client, assignment.id, directory), parts)
+    for label, files in result.saved.items():
+        names = files[0].relative_to(directory) if len(files) == 1 else f"{len(files)} files"
+        success(f"{label}: {names}")
+    for label, reason in result.skipped.items():
+        print(style(f"- {label}: {reason}", DIM))
+    for label, reason in result.failed.items():
+        error(f"{label}: {reason}")
+    _print_saved(result.file_count, directory)
+    return not result.failed
+
+
+def export_course(
+    client: codegrade.AuthenticatedClient,
+    course: Any,
+    assignments: list[Any],
+    parts: list[Part],
+    output: Path,
+) -> bool:
+    """Export every assignment into one course folder. Returns False if any part failed."""
+    directory = output / f"codegrade-export-{folder_name(course)}"
+    file_count, incomplete = 0, 0
+    print()
+    for number, assignment in enumerate(assignments, 1):
+        exporter = AssignmentExporter(client, assignment.id, directory / folder_name(assignment))
+        progress = f"[{number}/{len(assignments)}] {assignment.name}: "
+        result = export_parts(exporter, parts, progress)
+        file_count += result.file_count
+        summary = f"{assignment.name}: {_count(result.file_count, 'file')}"
+        if result.failed:
+            incomplete += 1
+            warn(summary)
+            for label, reason in result.failed.items():
+                error(f"  {label}: {reason}")
+        else:
+            success(summary)
+    _print_saved(file_count, directory)
+    if incomplete:
+        warn(f"{_count(incomplete, 'assignment')} could not be exported completely.")
+    return not incomplete
 
 
 def run(args: argparse.Namespace) -> int:
     ok = True
     with log_in(args) as client:
         while True:
-            assignment, parts = choose_export(client)
-            ok = run_export(client, assignment, parts, args.output) and ok
+            course, assignments, parts = choose_export(client)
+            if len(assignments) == 1:
+                done = export_assignment(client, assignments[0], parts, args.output)
+            else:
+                done = export_course(client, course, assignments, parts, args.output)
+            ok = ok and done
             print()
-            if not confirm("Export another assignment?"):
+            if not confirm("Export something else?"):
                 return 0 if ok else 1
 
 

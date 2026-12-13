@@ -1,7 +1,7 @@
 # CodeGrade Exporter
 
-Download a [CodeGrade](https://www.codegrade.com) assignment to your computer: its settings,
-description, rubric, AutoTest, fixtures and template files.
+Download [CodeGrade](https://www.codegrade.com) assignments to your computer, one at a time or a whole
+course at once: settings, descriptions, rubrics, AutoTests, fixtures and template files.
 
 ```
 University  eind▏hoven University of Technology
@@ -30,7 +30,8 @@ pipx install git+https://github.com/Wayrion/Codegrade-Exporter
 codegrade-exporter
 ```
 
-Pick your university, log in, then choose a course, an assignment and what to export. You can only
+Pick your university, log in, then choose a course, an assignment and what to export. To export every
+assignment in the course, choose "Whole course" at the top of the assignment list. You can only
 export what your CodeGrade account has access to.
 
 Every list is searchable. Start typing a name, part of one, or its initials. Accents don't matter
@@ -74,8 +75,11 @@ codegrade-export-week-1-loops-1234/
 └── template/
 ```
 
-Parts the assignment doesn't have are skipped. Exporting the same assignment again overwrites the
-files in its folder.
+A whole course goes into one folder, `codegrade-export-<course>-<id>/`, with a folder like the one
+above for each assignment.
+
+Parts an assignment doesn't have are skipped. Exporting again overwrites the files in the
+folder.
 
 Check an export before you share it. Fixtures and `autotest.json` can contain solutions and hidden
 tests.

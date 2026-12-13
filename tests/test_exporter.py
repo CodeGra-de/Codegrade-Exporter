@@ -9,7 +9,7 @@ from codegrade._api.auto_test import AutoTestService
 from codegrade_exporter.exporter import (
     AssignmentExporter,
     NotAvailable,
-    export_directory,
+    folder_name,
     safe_filename,
 )
 
@@ -110,6 +110,8 @@ def test_safe_filename(name, expected):
     assert safe_filename(name) == expected
 
 
-def test_export_directory(tmp_path):
-    path = export_directory(tmp_path, NS(id=7, name="Week 1: Loops / Lists"))
-    assert path == tmp_path / "codegrade-export-week-1-loops-lists-7"
+@pytest.mark.parametrize(
+    ("name", "expected"), [("Week 1: Loops / Lists", "week-1-loops-lists-7"), ("???", "7")]
+)
+def test_folder_name(name, expected):
+    assert folder_name(NS(id=7, name=name)) == expected
