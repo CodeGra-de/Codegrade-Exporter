@@ -1,0 +1,169 @@
+"""Downloads the parts of an assignment and writes them to disk."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import Any
+
+import httpx
+from codegrade import AuthenticatedClient
+from codegrade.errors import ApiResponseError
+from codegrade.models.base_error import BaseError
+from codegrade.utils import to_dict
+
+_WINDOWS_RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?")
+
+
+class NotAvailable(Exception):
+    """The assignment does not have the requested part."""
+
+
+def describe_error(exc: BaseException) -> str:
+    if isinstance(exc, BaseError):
+        return exc.message
+    if isinstance(exc, ApiResponseError):
+        return f"CodeGrade returned HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return f"could not reach CodeGrade ({exc or type(exc).__name__})"
+    return str(exc) or type(exc).__name__
+
+
+def safe_filename(name: str) -> str:
+    """Make a name from the server safe to use as a single path component."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).rstrip(". ")
+    if not name:
+        return "unnamed"
+    return f"_{name}" if _WINDOWS_RESERVED.fullmatch(name) else name
+
+
+def export_directory(parent: Path, assignment: Any) -> Path:
+    slug = re.sub(r"\W+", "-", assignment.name.lower()).strip("-")[:80]
+    return parent / "-".join(filter(None, ("codegrade-export", slug, str(assignment.id))))
+
+
+def _unused_path(path: Path, taken: set[str]) -> Path:
+    candidate, number = path, 2
+    while str(candidate).lower() in taken:
+        candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
+        number += 1
+    taken.add(str(candidate).lower())
+    return candidate
+
+
+def _description_suffix(content: bytes) -> str:
+    if content.startswith(b"%PDF"):
+        return ".pdf"
+    return ".html" if content.lstrip().startswith(b"<") else ".md"
+
+
+class AssignmentExporter:
+    """Exports one assignment. Each ``export_*`` method returns the files it wrote."""
+
+    def __init__(self, client: AuthenticatedClient, assignment_id: int, directory: Path) -> None:
+        self._client = client
+        self._id = assignment_id
+        self._directory = directory
+
+    @cached_property
+    def _assignment(self) -> Any:
+        return self._client.assignment.get(assignment_id=self._id)
+
+    @cached_property
+    def _auto_test(self) -> Any:
+        auto_test_id = getattr(self._assignment, "auto_test_id", None)
+        if auto_test_id is None:
+            raise NotAvailable("no AutoTest configured")
+        return self._client.auto_test.get(auto_test_id=auto_test_id)
+
+    def _write(self, path: Path, content: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def _write_json(self, name: str, data: Any) -> Path:
+        text = json.dumps(to_dict(data), indent=2, ensure_ascii=False)
+        return self._write(self._directory / name, text.encode())
+
+    def export_settings(self) -> list[Path]:
+        return [self._write_json("assignment.json", self._assignment)]
+
+    def export_description(self) -> list[Path]:
+        if not self._assignment.has_description:
+            raise NotAvailable("no description")
+        content = self._client.assignment.get_description(assignment_id=self._id)
+        name = f"description{_description_suffix(content)}"
+        return [self._write(self._directory / name, content)]
+
+    def export_rubric(self) -> list[Path]:
+        rows = list(self._client.assignment.get_rubric(assignment_id=self._id))
+        if not rows:
+            raise NotAvailable("no rubric")
+        return [self._write_json("rubric.json", rows)]
+
+    def export_auto_test(self) -> list[Path]:
+        return [self._write_json("autotest.json", self._auto_test)]
+
+    def export_fixtures(self) -> list[Path]:
+        auto_test = self._auto_test
+        if not auto_test.fixtures:
+            raise NotAvailable("no fixtures")
+        taken: set[str] = set()
+        return [
+            self._write(
+                _unused_path(self._directory / "fixtures" / safe_filename(fixture.name), taken),
+                self._client.auto_test.get_fixture(
+                    auto_test_id=auto_test.id, fixture_id=int(fixture.id)
+                ),
+            )
+            for fixture in auto_test.fixtures
+        ]
+
+    def export_template(self) -> list[Path]:
+        tree = self._client.assignment.get_template(assignment_id=self._id).files
+        # The root directory is only a container, so its contents go directly in template/.
+        entries = getattr(tree, "entries", [tree] if tree else [])
+        files = self._export_entries(entries, self._directory / "template", set())
+        if not files:
+            raise NotAvailable("no template files")
+        return files
+
+    def _export_entries(self, entries: Any, directory: Path, taken: set[str]) -> list[Path]:
+        written = []
+        for entry in entries:
+            path = _unused_path(directory / safe_filename(entry.name), taken)
+            if hasattr(entry, "entries"):
+                written += self._export_entries(entry.entries, path, taken)
+            else:
+                content = self._client.assignment.get_template_file(
+                    assignment_id=self._id, file_id=entry.id
+                )
+                written.append(self._write(path, content))
+        return written
+
+
+@dataclass(frozen=True)
+class Part:
+    label: str
+    detail: str
+    export: Callable[[AssignmentExporter], list[Path]]
+
+
+PARTS = (
+    Part("Settings", "deadlines, limits and other options", AssignmentExporter.export_settings),
+    Part("Description", "the text students see", AssignmentExporter.export_description),
+    Part("Rubric", "categories, items and points", AssignmentExporter.export_rubric),
+    Part("AutoTest", "setup scripts, steps and weights", AssignmentExporter.export_auto_test),
+    Part("Fixtures", "files uploaded to the AutoTest", AssignmentExporter.export_fixtures),
+    Part("Template", "starter files given to students", AssignmentExporter.export_template),
+)
+
+
+def is_missing(exc: Exception) -> bool:
+    """Whether an error means the part does not exist, as opposed to a failed download."""
+    response = getattr(exc, "response", None)
+    return isinstance(exc, NotAvailable) or getattr(response, "status_code", None) == 404
