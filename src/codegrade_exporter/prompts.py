@@ -31,6 +31,7 @@ class Choice[T]:
     label: str
     detail: str = ""
     aliases: tuple[str, ...] = ()
+    selected: bool = True
 
     @property
     def search_texts(self) -> tuple[str, ...]:
@@ -124,9 +125,9 @@ def select[T](title: str, choices: Sequence[Choice[T]], query: str = "") -> T:
 
 
 def select_many[T](title: str, choices: Sequence[Choice[T]]) -> list[T]:
-    """Let the user toggle choices on and off. Everything starts selected."""
+    """Let the user toggle choices on and off."""
     cursor = 0
-    chosen = set(range(len(choices)))
+    chosen = {i for i, choice in enumerate(choices) if choice.selected}
     width = max(len(c.label) for c in choices)
     note = ""
 

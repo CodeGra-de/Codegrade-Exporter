@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
@@ -81,6 +83,18 @@ class AssignmentExporter:
             raise NotAvailable("no AutoTest configured")
         return self._client.auto_test.get(auto_test_id=auto_test_id)
 
+    @cached_property
+    def _submissions(self) -> list[Any]:
+        """The user's own submissions, latest first."""
+        user = self._client.user.get()
+        submissions = self._client.assignment.get_submissions_by_user(
+            assignment_id=self._id, user_id=user.id, page_size=50
+        )
+        # CodeGrade always counts group submissions as later than individual ones.
+        return sorted(
+            submissions, key=lambda s: (s.user.type == "group-user", s.created_at), reverse=True
+        )
+
     def _write(self, path: Path, content: bytes) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
@@ -146,12 +160,44 @@ class AssignmentExporter:
                 written.append(self._write(path, content))
         return written
 
+    def export_latest_submission(self) -> list[Path]:
+        if not self._submissions:
+            raise NotAvailable("nothing submitted")
+        return self._export_submission(self._submissions[0])
+
+    def export_older_submissions(self) -> list[Path]:
+        older = self._submissions[1:]
+        if not older:
+            raise NotAvailable("no older attempts")
+        return [path for submission in older for path in self._export_submission(submission)]
+
+    def _export_submission(self, submission: Any) -> list[Path]:
+        # CodeGrade makes a temporary zip, which it deletes once it has been downloaded.
+        archive = self._client.submission.get(
+            submission_id=submission.id, type="zip", owner="student"
+        )
+        content = self._client.file.download(filename=archive.name)
+        name = f"{submission.created_at:%Y-%m-%d-%H%M}-{submission.id}"
+        return self._extract(content, self._directory / "submissions" / name)
+
+    def _extract(self, content: bytes, directory: Path) -> list[Path]:
+        written, taken = [], set()
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                parts = [safe_filename(part) for part in entry.filename.split("/") if part]
+                path = _unused_path(directory.joinpath(*parts), taken)
+                written.append(self._write(path, archive.read(entry)))
+        return written
+
 
 @dataclass(frozen=True)
 class Part:
     label: str
     detail: str
     export: Callable[[AssignmentExporter], list[Path]]
+    selected: bool = True
 
 
 PARTS = (
@@ -161,6 +207,17 @@ PARTS = (
     Part("AutoTest", "setup scripts, steps and weights", AssignmentExporter.export_auto_test),
     Part("Fixtures", "files uploaded to the AutoTest", AssignmentExporter.export_fixtures),
     Part("Template", "starter files given to students", AssignmentExporter.export_template),
+    Part(
+        "My submission",
+        "the files you last handed in",
+        AssignmentExporter.export_latest_submission,
+    ),
+    Part(
+        "Older attempts",
+        "everything you handed in before that",
+        AssignmentExporter.export_older_submissions,
+        selected=False,
+    ),
 )
 
 

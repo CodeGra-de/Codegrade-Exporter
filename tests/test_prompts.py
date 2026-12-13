@@ -65,3 +65,8 @@ def test_select_many(type_keys):
 def test_select_many_needs_a_selection(type_keys):
     type_keys("a\r \r")
     assert select_many("Cities", CITIES) == [0]
+
+
+def test_select_many_respects_defaults(type_keys):
+    type_keys("\r")
+    assert select_many("Cities", [Choice(1, "Delft"), Choice(2, "Leiden", selected=False)]) == [1]

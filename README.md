@@ -1,7 +1,8 @@
 # CodeGrade Exporter
 
 Download [CodeGrade](https://www.codegrade.com) assignments to your computer, one at a time or a whole
-course at once: settings, descriptions, rubrics, AutoTests, fixtures and template files.
+course at once: settings, descriptions, rubrics, AutoTests, fixtures, template files and your own
+submissions.
 
 ```
 University  eind▏hoven University of Technology
@@ -72,11 +73,16 @@ codegrade-export-week-1-loops-1234/
 ├── rubric.json
 ├── autotest.json
 ├── fixtures/
-└── template/
+├── template/
+└── submissions/
+    └── 2026-03-09-1405-5678/
 ```
 
 A whole course goes into one folder, `codegrade-export-<course>-<id>/`, with a folder like the one
 above for each assignment.
+
+Your latest submission is included by default. Select "Older attempts" to get the ones before it too.
+Only your own submissions are exported, including those of your group.
 
 Parts an assignment doesn't have are skipped. Exporting again overwrites the files in the
 folder.

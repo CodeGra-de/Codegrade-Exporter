@@ -235,7 +235,8 @@ def choose_export(client: codegrade.AuthenticatedClient) -> tuple[Any, list[Any]
             course = None
             continue
         try:
-            parts = select_many("Export", [Choice(p, p.label, p.detail) for p in PARTS])
+            choices = [Choice(p, p.label, p.detail, selected=p.selected) for p in PARTS]
+            parts = select_many("Export", choices)
             return course, assignments, parts
         except GoBack:
             assignments = None
