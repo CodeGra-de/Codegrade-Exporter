@@ -1,10 +1,10 @@
-"""Remembers the last login details between runs. Passwords are never stored."""
+"""Remembers the last login details between runs. Passwords and tokens are never stored."""
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 
@@ -20,12 +20,13 @@ def _path() -> Path:
 class Settings:
     tenant_id: str = ""
     username: str = ""
+    login_method: str = ""
 
     @classmethod
     def load(cls) -> Settings:
         try:
             data = json.loads(_path().read_text(encoding="utf-8"))
-            return cls(str(data.get("tenant_id", "")), str(data.get("username", "")))
+            return cls(**{field.name: str(data.get(field.name, "")) for field in fields(cls)})
         except (OSError, ValueError, AttributeError):
             return cls()
 

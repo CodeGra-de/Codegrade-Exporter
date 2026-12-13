@@ -39,17 +39,28 @@ and small typos are fine. Press Esc to clear the search, and again to go back a 
 | Option | |
 | --- | --- |
 | `-t`, `--tenant NAME` | University to log in to |
-| `-u`, `--username NAME` | CodeGrade username |
+| `-l`, `--login METHOD` | `browser`, `password` or `token` |
+| `-u`, `--username NAME` | Username for logging in with a password |
 | `-o`, `--output DIR` | Where to create the export folder. Defaults to the current directory |
 | `--host URL` | CodeGrade instance. Defaults to `https://app.codegra.de` |
 
-### Logging in with single sign-on
+### Logging in
 
-The exporter logs in with a CodeGrade username and password. If you normally go through your
-university's login page or an LMS such as Canvas, you first have to
-[set a CodeGrade password](https://help.codegrade.com/faq/setting-up-a-password-for-my-account).
+| Method | |
+| --- | --- |
+| Browser | Opens a browser window where you log in as you normally do, then continues in the terminal. Use this for single sign-on |
+| Password | Asks for your CodeGrade username and password |
+| Session token | Uses a token you copy from a browser where you are already logged in |
 
-Your university and username are remembered for next time. Your password is not.
+If you always open CodeGrade from Canvas, Brightspace or another LMS, choose Browser, go to your LMS
+in the window that opens, and open any CodeGrade assignment there.
+
+The browser method needs Chrome, Chromium, Edge, Brave or Vivaldi. It uses a temporary profile that
+is deleted afterwards, so your own browser profile is never touched. If you only have Firefox or
+Safari, use a session token. The exporter shows how to copy it.
+
+Your university, username and login method are remembered for next time. Passwords and tokens are
+not.
 
 ## Output
 

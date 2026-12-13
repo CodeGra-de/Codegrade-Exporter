@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import codegrade
 import httpx
@@ -14,6 +16,7 @@ from codegrade.errors import ApiResponseError
 from codegrade.models.base_error import BaseError
 
 from codegrade_exporter import __version__, fuzzy
+from codegrade_exporter.browser import BrowserError, log_in_with_browser
 from codegrade_exporter.exporter import (
     PARTS,
     AssignmentExporter,
@@ -25,10 +28,18 @@ from codegrade_exporter.exporter import (
 )
 from codegrade_exporter.prompts import Choice, GoBack, confirm, select, select_many
 from codegrade_exporter.settings import Settings
-from codegrade_exporter.terminal import DIM, Spinner, error, setup, style, success, warn
+from codegrade_exporter.terminal import CYAN, DIM, Spinner, error, setup, style, success, warn
 
 DEFAULT_HOST = "https://app.codegra.de"
-PASSWORD_HELP = "https://help.codegrade.com/faq/setting-up-a-password-for-my-account"
+COPY_TOKEN = 'copy(JSON.parse(localStorage["CG_PERSIST-user|user-session"]).session.token)'
+BROWSER_HELP = """\
+Log in as you normally do in the window that opens. If you always open CodeGrade from Canvas,
+Brightspace or another LMS, go there in that window and open a CodeGrade assignment."""
+LOGIN_METHODS = (
+    Choice("browser", "Browser", "single sign-on, Canvas, Brightspace, email code"),
+    Choice("password", "Password", "CodeGrade username and password"),
+    Choice("token", "Session token", "copied from a browser where you are logged in"),
+)
 API_ERRORS = (BaseError, ApiResponseError, httpx.HTTPError)
 
 
@@ -38,7 +49,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Export CodeGrade assignments from the terminal.",
     )
     parser.add_argument("-t", "--tenant", metavar="NAME", help="university to log in to")
-    parser.add_argument("-u", "--username", help="CodeGrade username")
+    parser.add_argument(
+        "-l", "--login", choices=[c.value for c in LOGIN_METHODS], help="how to log in"
+    )
+    parser.add_argument("-u", "--username", help="username for logging in with a password")
     parser.add_argument(
         "-o",
         "--output",
@@ -95,41 +109,92 @@ def choose_tenant(host: str, wanted: str | None, last_used: str) -> Any:
     return select("University", tenant_choices(tenants, last_used), query=wanted or "")
 
 
-def log_in(args: argparse.Namespace) -> codegrade.AuthenticatedClient:
-    settings = Settings.load()
-    tenant = choose_tenant(args.host, args.tenant, settings.tenant_id)
-    if tenant.sso_provider_id:
-        print(
-            style(
-                "This university uses single sign-on. You need a CodeGrade password to log in "
-                f"here:\n{PASSWORD_HELP}",
-                DIM,
-            )
-        )
-
-    default = args.username or (settings.username if tenant.id == settings.tenant_id else "")
-    ask_username = not args.username
+def log_in_with_password(
+    tenant: Any, host: str, username: str, ask_username: bool
+) -> tuple[codegrade.AuthenticatedClient, str]:
     while True:
-        username = default
         if ask_username:
-            hint = f" {style(f'[{default}]', DIM)}" if default else ""
-            username = input(f"Username{hint}: ").strip() or default
-        if not username:
-            continue
+            hint = f" {style(f'[{username}]', DIM)}" if username else ""
+            username = input(f"Username{hint}: ").strip() or username
+            if not username:
+                continue
         password = getpass.getpass("Password: ")
         if not password:
             continue
         try:
             with Spinner("Logging in"):
                 client = codegrade.login(
-                    username=username, password=password, tenant=tenant.id, host=args.host
+                    username=username, password=password, tenant=tenant.id, host=host
                 )
+            return client, username
         except BaseError as exc:
             error(describe_error(exc))
-            default, ask_username = username, True
+            ask_username = True
+
+
+def log_in_with_token(token: str, host: str) -> tuple[codegrade.AuthenticatedClient, str]:
+    client = codegrade.AuthenticatedClient.get_with_token(token, host=host, check=False)
+    with Spinner("Logging in"):
+        user = client.user.get()
+    return client, getattr(user, "name", None) or "unknown user"
+
+
+def ask_token(host: str) -> str:
+    print(
+        f"Open {host} in a browser where you are logged in.\nPress F12 and run this in the Console:"
+    )
+    print(f"\n  {style(COPY_TOKEN, CYAN)}\n")
+    print(style("The token gives access to your account, so don't share it.", DIM))
+    while True:
+        token = clean_token(getpass.getpass("Paste the token (it stays hidden): "))
+        if token:
+            return token
+        error("That is not a session token.")
+
+
+def clean_token(text: str) -> str:
+    """Strip what people tend to copy along with a token. Returns "" if it can't be one."""
+    token = text.strip().strip("'\"").removeprefix("Bearer ").strip()
+    return token if re.fullmatch(r"[\w.~+/=-]{20,}", token, re.ASCII) else ""
+
+
+def log_in(args: argparse.Namespace) -> codegrade.AuthenticatedClient:
+    settings = Settings.load()
+    method = args.login or ("password" if args.username else None)
+    tenant = None
+    while True:
+        if tenant is None:
+            tenant = choose_tenant(args.host, args.tenant, settings.tenant_id)
+        # Some universities have their own address. Other instances only know the given host.
+        host = f"https://{tenant.netloc}" if args.host == DEFAULT_HOST else args.host
+        if method is None:
+            methods = sorted(LOGIN_METHODS, key=lambda c: c.value != settings.login_method)
+            try:
+                method = select("Log in with", methods)
+            except GoBack:
+                tenant, args.tenant = None, None
+                continue
+
+        remembered = settings.username if tenant.id == settings.tenant_id else ""
+        username = args.username or remembered
+        try:
+            if method == "password":
+                client, name = log_in_with_password(tenant, args.host, username, not args.username)
+                username = name
+            elif method == "browser":
+                print(style(BROWSER_HELP, DIM))
+                hosts = {urlsplit(url).hostname or "" for url in (host, args.host)}
+                with Spinner("Waiting for you to log in. Close the browser to cancel"):
+                    token, host = log_in_with_browser(f"{host}/login/{tenant.id}", hosts)
+                client, name = log_in_with_token(token, host)
+            else:
+                client, name = log_in_with_token(ask_token(host), host)
+        except (BrowserError, BaseError, ApiResponseError) as exc:
+            error(f"Could not log in: {describe_error(exc)}")
+            method = None
             continue
-        Settings(tenant.id, username).save()
-        success(f"Logged in as {username}")
+        Settings(tenant.id, username, method).save()
+        success(f"Logged in as {name}")
         return client
 
 
