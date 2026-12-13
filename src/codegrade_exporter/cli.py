@@ -6,6 +6,8 @@ import argparse
 import getpass
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import codegrade
 import httpx
 from codegrade.errors import ApiResponseError
 from codegrade.models.base_error import BaseError
+from codegrade.models.logout_user_data import LogoutUserData
 
 from codegrade_exporter import __version__, fuzzy
 from codegrade_exporter.browser import BrowserError, log_in_with_browser
@@ -160,7 +163,8 @@ def clean_token(text: str) -> str:
     return token if re.fullmatch(r"[\w.~+/=-]{20,}", token, re.ASCII) else ""
 
 
-def log_in(args: argparse.Namespace) -> codegrade.AuthenticatedClient:
+def log_in(args: argparse.Namespace) -> tuple[codegrade.AuthenticatedClient, str]:
+    """Log in and return the client with the login method that was used."""
     settings = Settings.load()
     method = args.login or ("password" if args.username else None)
     tenant = None
@@ -197,7 +201,29 @@ def log_in(args: argparse.Namespace) -> codegrade.AuthenticatedClient:
             continue
         Settings(tenant.id, username, method).save()
         success(f"Logged in as {name}")
-        return client
+        return client, method
+
+
+def log_out(client: codegrade.AuthenticatedClient) -> None:
+    try:
+        with Spinner("Logging out"):
+            client.user.logout(LogoutUserData(token=client.token))
+    except API_ERRORS as exc:
+        if not is_logged_out(exc):
+            warn(f"Could not log out: {describe_error(exc)}")
+
+
+@contextmanager
+def session(args: argparse.Namespace) -> Iterator[codegrade.AuthenticatedClient]:
+    """Log in, and log out again at the end."""
+    client, method = log_in(args)
+    with client:
+        try:
+            yield client
+        finally:
+            # A pasted token belongs to the user's own browser, which should stay logged in.
+            if method != "token":
+                log_out(client)
 
 
 def choose_course(client: codegrade.AuthenticatedClient) -> Any:
@@ -334,7 +360,7 @@ def export_course(
 
 def run(args: argparse.Namespace) -> int:
     ok = True
-    with log_in(args) as client:
+    with session(args) as client:
         while True:
             course, assignments, parts = choose_export(client)
             if len(assignments) == 1:

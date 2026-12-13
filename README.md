@@ -25,6 +25,9 @@ Or with [pipx](https://pipx.pypa.io):
 pipx install git+https://github.com/Wayrion/Codegrade-Exporter
 ```
 
+This installs the newest code. For a fixed version, add a
+[tag](https://github.com/Wayrion/Codegrade-Exporter/tags) to the end of the address, like `@v0.6.0`.
+
 If your terminal can't find `codegrade-exporter` afterwards, run `uv tool update-shell` or
 `pipx ensurepath` and open a new terminal.
 
@@ -93,6 +96,9 @@ Safari, use a session token. The exporter shows how to copy it.
 Your university, username and login method are remembered for next time, in
 `~/.config/codegrade-exporter` or, on Windows, `%APPDATA%\codegrade-exporter`. Passwords and tokens
 are never saved.
+
+The exporter logs out when it closes. With a session token it doesn't, because that would also log
+you out in the browser you copied it from.
 
 ## Output
 
